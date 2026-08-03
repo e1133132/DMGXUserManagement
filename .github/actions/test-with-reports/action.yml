@@ -83,8 +83,20 @@ runs:
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact-name }}
-        if-no-files-found: error
+        if-no-files-found: warn
+        retention-days: 30
         path: TestResults/${{ inputs.results-subdir }}/
+
+    - name: Upload load performance report
+      if: always() && inputs.generate-load-report == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}-performance
+        if-no-files-found: warn
+        retention-days: 30
+        path: |
+          TestResults/${{ inputs.results-subdir }}/load-performance-report.html
+          TestResults/${{ inputs.results-subdir }}/load-performance-report.json
 
     - name: Add stress report to job summary
       if: always() && inputs.generate-stress-report == 'true'
@@ -115,7 +127,11 @@ runs:
         REPORT="TestResults/${RESULTS_SUBDIR}/load-performance-report.html"
         if [ -f "$REPORT" ]; then
           echo "## Load performance report" >> "$GITHUB_STEP_SUMMARY"
-          echo "Download artifact **${ARTIFACT_NAME}** and open \`load-performance-report.html\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Download" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Artifact **${ARTIFACT_NAME}** (full TestResults folder)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Artifact **${ARTIFACT_NAME}-performance** → open \`load-performance-report.html\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Artifact **load-performance-report** (workflow-level copy)" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
           cat "TestResults/${RESULTS_SUBDIR}/load-performance-report.json" >> "$GITHUB_STEP_SUMMARY"
