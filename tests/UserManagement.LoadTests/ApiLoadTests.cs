@@ -68,28 +68,16 @@ public class ApiLoadTests : IClassFixture<LoadTestHost>
             response.EnsureSuccessStatusCode();
         }
 
-        using var gate = new SemaphoreSlim(2);
         var result = await RunLoadAsync(
             scenario: nameof(UsersApi_SustainedReadLoad_MeetsSuccessThreshold),
             workers: workers,
             durationSeconds: durationSeconds,
-            sendRequest: async ct =>
-            {
-                await gate.WaitAsync(ct);
-                try
-                {
-                    return await client.GetAsync("/api/users", ct);
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            });
+            sendRequest: ct => client.GetAsync("/api/users", ct));
 
         try
         {
             Assert.True(result.SuccessRatePercent >= minSuccessRate,
-                $"Success rate {result.SuccessRatePercent:F1}% below {minSuccessRate}%");
+                $"Success rate {result.SuccessRatePercent:F1}% below {minSuccessRate}% (errors={result.ErrorCount})");
             Assert.True(result.P95LatencyMs <= maxP95Ms,
                 $"p95 latency {result.P95LatencyMs:F1}ms above {maxP95Ms}ms");
             Assert.True(result.TotalRequests > 0, "Expected at least one request");
@@ -113,6 +101,7 @@ public class ApiLoadTests : IClassFixture<LoadTestHost>
         var latencies = new List<double>();
         var successes = 0;
         var total = 0;
+        var errors = 0;
         var sync = new object();
         var sw = Stopwatch.StartNew();
 
@@ -136,12 +125,17 @@ public class ApiLoadTests : IClassFixture<LoadTestHost>
                         {
                             successes++;
                         }
+                        else
+                        {
+                            errors++;
+                        }
 
                         latencies.Add(requestSw.Elapsed.TotalMilliseconds);
                     }
                 }
                 catch (OperationCanceledException) when (cts.IsCancellationRequested)
                 {
+                    // End of load window — do not count as a failed request.
                     break;
                 }
                 catch
@@ -150,6 +144,7 @@ public class ApiLoadTests : IClassFixture<LoadTestHost>
                     lock (sync)
                     {
                         total++;
+                        errors++;
                         latencies.Add(requestSw.Elapsed.TotalMilliseconds);
                     }
                 }
@@ -185,7 +180,8 @@ public class ApiLoadTests : IClassFixture<LoadTestHost>
             P50LatencyMs: Percentile(sorted, 0.50),
             P95LatencyMs: Percentile(sorted, 0.95),
             P99LatencyMs: Percentile(sorted, 0.99),
-            MaxLatencyMs: sorted.Length == 0 ? 0 : sorted[^1]);
+            MaxLatencyMs: sorted.Length == 0 ? 0 : sorted[^1],
+            ErrorCount: errors);
     }
 
     private static double Percentile(IReadOnlyList<double> sortedAscending, double percentile)
