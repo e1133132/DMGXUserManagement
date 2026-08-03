@@ -1,0 +1,76 @@
+name: Security Tests (SAST / DAST)
+
+on:
+  push:
+    branches: [main, master, develop, cbc]
+  pull_request:
+    branches: [main, master, develop, cbc]
+  workflow_dispatch:
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  SOLUTION: UserManagement.sln
+  API_PROJECT: src/UserManagement.Api/UserManagement.Api.csproj
+
+jobs:
+  sast:
+    name: SAST
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run SAST with reports
+        uses: ./.github/actions/sast-with-reports
+        with:
+          results-subdir: sast
+          artifact-name: sast-reports
+          fail-on-findings: 'false'
+          sarif-category: semgrep-sast
+          pr-comment-header: sast-security-report
+
+  dast:
+    name: DAST
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore & build API
+        run: |
+          dotnet restore ${{ env.SOLUTION }}
+          dotnet build ${{ env.API_PROJECT }} --configuration Release --no-restore
+
+      - name: Run DAST with reports
+        uses: ./.github/actions/dast-with-reports
+        with:
+          project: ${{ env.API_PROJECT }}
+          results-subdir: dast
+          artifact-name: dast-reports
+          target-url: http://127.0.0.1:5065
+          fail-on-high: 'false'
+          sarif-category: zap-dast
+          pr-comment-header: dast-security-report

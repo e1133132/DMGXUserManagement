@@ -1,0 +1,144 @@
+name: Run SAST with reports
+description: Run Semgrep static analysis and publish results to GitHub (Summary, Code Scanning, PR comment).
+
+inputs:
+  results-subdir:
+    description: Subdirectory under SecurityResults for this run
+    required: true
+  artifact-name:
+    description: Name of the uploaded artifact
+    required: true
+  fail-on-findings:
+    description: Fail the job when Semgrep reports findings (true/false)
+    required: false
+    default: 'false'
+  sarif-category:
+    description: Category for GitHub Code Scanning SARIF upload
+    required: false
+    default: 'semgrep-sast'
+  pr-comment-header:
+    description: Sticky PR comment header marker
+    required: false
+    default: 'sast-security-report'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Semgrep
+      shell: bash
+      run: |
+        python3 -m pip install --upgrade pip
+        python3 -m pip install semgrep
+
+    - name: Run Semgrep SAST
+      id: sast
+      shell: bash
+      run: |
+        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        mkdir -p "$REPORT_DIR"
+
+        EXIT_CODE=0
+        semgrep scan \
+          --config p/csharp \
+          --config p/security-audit \
+          --config p/owasp-top-ten \
+          --exclude '**/bin/**' \
+          --exclude '**/obj/**' \
+          --exclude '**/Migrations/**' \
+          --exclude '**/TestResults/**' \
+          --exclude '**/LintResults/**' \
+          --exclude '**/SecurityResults/**' \
+          --json \
+          --output "$REPORT_DIR/semgrep-raw.json" \
+          2>&1 | tee "$REPORT_DIR/semgrep.log" || EXIT_CODE=$?
+
+        semgrep scan \
+          --config p/csharp \
+          --config p/security-audit \
+          --config p/owasp-top-ten \
+          --exclude '**/bin/**' \
+          --exclude '**/obj/**' \
+          --exclude '**/Migrations/**' \
+          --sarif \
+          --output "$REPORT_DIR/sast-report.sarif" \
+          >/dev/null 2>&1 || true
+
+        python3 "${{ github.action_path }}/generate-sast-report.py" \
+          "$REPORT_DIR" \
+          "$REPORT_DIR/semgrep-raw.json" \
+          "$EXIT_CODE"
+
+        FINDING_COUNT=$(python3 -c "import json; print(json.load(open('$REPORT_DIR/sast-report.json'))['findingCount'])")
+        echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+        echo "finding_count=$FINDING_COUNT" >> "$GITHUB_OUTPUT"
+        echo "report_dir=$REPORT_DIR" >> "$GITHUB_OUTPUT"
+
+        if [ "${{ inputs.fail-on-findings }}" = "true" ] && [ "$FINDING_COUNT" -gt 0 ]; then
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+        echo "passed=true" >> "$GITHUB_OUTPUT"
+
+    - name: Emit SAST annotations
+      if: always()
+      shell: bash
+      run: |
+        ANNOTATIONS="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}/sast-annotations.txt"
+        if [ -f "$ANNOTATIONS" ] && [ -s "$ANNOTATIONS" ]; then
+          cat "$ANNOTATIONS"
+        else
+          echo "::notice::SAST completed with no findings to annotate."
+        fi
+
+    - name: Publish SAST summary
+      if: always()
+      shell: bash
+      run: |
+        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        {
+          echo "# SAST Results"
+          echo ""
+          if [ -f "$REPORT_DIR/sast-summary.md" ]; then
+            cat "$REPORT_DIR/sast-summary.md"
+          else
+            echo "SAST step failed before report generation."
+          fi
+          echo ""
+          echo "### Where to view"
+          echo "- This **Job Summary** (table above)"
+          echo "- **Security → Code scanning** (SARIF alerts, if enabled for the repo)"
+          echo "- **Artifacts** → \`${{ inputs.artifact-name }}\` → \`sast-report.html\`"
+          if [ -f "$REPORT_DIR/sast-report.html" ]; then
+            echo ""
+            echo "<details><summary>HTML report preview (first findings table is in the artifact)</summary>"
+            echo ""
+            echo "Open \`sast-report.html\` from the artifact for the full interactive report."
+            echo "</details>"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload SAST SARIF to Code Scanning
+      if: always()
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: SecurityResults/${{ inputs.results-subdir }}/sast-report.sarif
+        category: ${{ inputs.sarif-category }}
+
+    - name: Comment SAST results on PR
+      if: always() && github.event_name == 'pull_request'
+      continue-on-error: true
+      uses: marocchino/sticky-pull-request-comment@v2
+      with:
+        header: ${{ inputs.pr-comment-header }}
+        path: SecurityResults/${{ inputs.results-subdir }}/sast-summary.md
+        recreate: true
+
+    - name: Upload SAST reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        if-no-files-found: error
+        path: SecurityResults/${{ inputs.results-subdir }}/
+        retention-days: 30

@@ -7,6 +7,8 @@ publish/
 *.db-wal
 .vs/
 TestResults/
+LintResults/
+SecurityResults/
 .sonarqube/
 *.trx
 logs/

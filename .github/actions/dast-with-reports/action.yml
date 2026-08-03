@@ -1,0 +1,170 @@
+name: Run DAST with reports
+description: Start the API, run OWASP ZAP baseline, and publish results to GitHub (Summary, Code Scanning, PR comment).
+
+inputs:
+  project:
+    description: Path to the API csproj to run for scanning
+    required: true
+  results-subdir:
+    description: Subdirectory under SecurityResults for this run
+    required: true
+  artifact-name:
+    description: Name of the uploaded artifact
+    required: true
+  target-url:
+    description: Local URL of the running API
+    required: false
+    default: 'http://127.0.0.1:5065'
+  fail-on-high:
+    description: Fail when ZAP exits with code 1 (high/medium policy failures)
+    required: false
+    default: 'false'
+  sarif-category:
+    description: Category for GitHub Code Scanning SARIF upload
+    required: false
+    default: 'zap-dast'
+  pr-comment-header:
+    description: Sticky PR comment header marker
+    required: false
+    default: 'dast-security-report'
+
+runs:
+  using: composite
+  steps:
+    - name: Start API for DAST
+      shell: bash
+      run: |
+        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        mkdir -p "$REPORT_DIR"
+        DB_PATH="$REPORT_DIR/dast.db"
+
+        export ASPNETCORE_ENVIRONMENT=Development
+        export ASPNETCORE_URLS="${{ inputs.target-url }}"
+        export Database__Provider=Sqlite
+        export ConnectionStrings__DefaultConnection="Data Source=${DB_PATH}"
+
+        nohup dotnet run \
+          --project "${{ inputs.project }}" \
+          --configuration Release \
+          --no-build \
+          > "$REPORT_DIR/api.log" 2>&1 &
+        echo $! > "$REPORT_DIR/api.pid"
+
+        echo "Waiting for API health endpoint..."
+        for i in $(seq 1 60); do
+          if curl -sf "${{ inputs.target-url }}/health" >/dev/null; then
+            echo "API is healthy."
+            exit 0
+          fi
+          sleep 2
+        done
+
+        echo "API failed to become healthy."
+        cat "$REPORT_DIR/api.log" || true
+        exit 1
+
+    - name: Run OWASP ZAP baseline scan
+      id: dast
+      shell: bash
+      run: |
+        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        mkdir -p "$REPORT_DIR"
+        TARGET="${{ inputs.target-url }}"
+        EXIT_CODE=0
+
+        docker run --rm --network host \
+          -v "$REPORT_DIR:/zap/wrk:rw" \
+          ghcr.io/zaproxy/zaproxy:stable \
+          zap-baseline.py \
+            -t "$TARGET" \
+            -J dast-zap.json \
+            -r dast-zap.html \
+            -w dast-zap.md \
+            -x dast-zap.xml \
+            -I \
+          2>&1 | tee "$REPORT_DIR/zap.log" || EXIT_CODE=$?
+
+        SOURCE="$REPORT_DIR/dast-zap.json"
+        if [ ! -f "$SOURCE" ]; then
+          SOURCE="$REPORT_DIR/dast-zap.xml"
+        fi
+
+        python3 "${{ github.action_path }}/generate-dast-report.py" \
+          "$REPORT_DIR" \
+          "$TARGET" \
+          "$EXIT_CODE" \
+          "$SOURCE"
+
+        echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+
+        if [ "${{ inputs.fail-on-high }}" = "true" ] && [ "$EXIT_CODE" -eq 1 ]; then
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+        echo "passed=true" >> "$GITHUB_OUTPUT"
+
+    - name: Stop API
+      if: always()
+      shell: bash
+      run: |
+        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        if [ -f "$REPORT_DIR/api.pid" ]; then
+          kill "$(cat "$REPORT_DIR/api.pid")" 2>/dev/null || true
+        fi
+
+    - name: Emit DAST annotations
+      if: always()
+      shell: bash
+      run: |
+        ANNOTATIONS="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}/dast-annotations.txt"
+        if [ -f "$ANNOTATIONS" ] && [ -s "$ANNOTATIONS" ]; then
+          cat "$ANNOTATIONS"
+        else
+          echo "::notice::DAST completed with no alerts to annotate."
+        fi
+
+    - name: Publish DAST summary
+      if: always()
+      shell: bash
+      run: |
+        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        {
+          echo "# DAST Results"
+          echo ""
+          if [ -f "$REPORT_DIR/dast-summary.md" ]; then
+            cat "$REPORT_DIR/dast-summary.md"
+          else
+            echo "DAST step failed before report generation."
+          fi
+          echo ""
+          echo "### Where to view"
+          echo "- This **Job Summary** (table above)"
+          echo "- **Security → Code scanning** (SARIF alerts, if enabled for the repo)"
+          echo "- **Artifacts** → \`${{ inputs.artifact-name }}\` → \`dast-report.html\` / \`dast-zap.html\`"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload DAST SARIF to Code Scanning
+      if: always()
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: SecurityResults/${{ inputs.results-subdir }}/dast-report.sarif
+        category: ${{ inputs.sarif-category }}
+
+    - name: Comment DAST results on PR
+      if: always() && github.event_name == 'pull_request'
+      continue-on-error: true
+      uses: marocchino/sticky-pull-request-comment@v2
+      with:
+        header: ${{ inputs.pr-comment-header }}
+        path: SecurityResults/${{ inputs.results-subdir }}/dast-summary.md
+        recreate: true
+
+    - name: Upload DAST reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        if-no-files-found: error
+        path: SecurityResults/${{ inputs.results-subdir }}/
+        retention-days: 30
