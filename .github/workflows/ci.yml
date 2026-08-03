@@ -28,10 +28,34 @@ jobs:
       - name: Build
         run: dotnet build ${{ env.SOLUTION }} --configuration Release --no-restore
 
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore ${{ env.SOLUTION }}
+
+      - name: Run lint with reports
+        uses: ./.github/actions/lint-with-reports
+        with:
+          solution: ${{ env.SOLUTION }}
+          results-subdir: ci
+          artifact-name: lint-reports
+          check-name: Lint Results
+
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, lint]
     permissions:
       contents: read
       checks: write
@@ -59,7 +83,7 @@ jobs:
   integration-tests:
     name: Integration Tests
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, lint]
     permissions:
       contents: read
       checks: write
@@ -83,3 +107,67 @@ jobs:
           artifact-name: integration-test-reports
           check-name: Integration Test Results
           collect-coverage: 'false'
+
+  sast:
+    name: SAST
+    runs-on: ubuntu-latest
+    needs: [build, lint]
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run SAST with reports
+        uses: ./.github/actions/sast-with-reports
+        with:
+          results-subdir: ci-sast
+          artifact-name: ci-sast-reports
+          fail-on-findings: 'false'
+          sarif-category: ci-semgrep-sast
+          pr-comment-header: ci-sast-security-report
+
+  dast:
+    name: DAST
+    runs-on: ubuntu-latest
+    needs: [build, lint]
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore & build API
+        run: |
+          dotnet restore ${{ env.SOLUTION }}
+          dotnet build src/UserManagement.Api/UserManagement.Api.csproj --configuration Release --no-restore
+
+      - name: Run DAST with reports
+        uses: ./.github/actions/dast-with-reports
+        with:
+          project: src/UserManagement.Api/UserManagement.Api.csproj
+          results-subdir: ci-dast
+          artifact-name: ci-dast-reports
+          target-url: http://127.0.0.1:5065
+          fail-on-high: 'false'
+          sarif-category: ci-zap-dast
+          pr-comment-header: ci-dast-security-report

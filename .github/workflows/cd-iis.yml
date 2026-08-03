@@ -18,6 +18,9 @@ jobs:
     permissions:
       contents: read
       checks: write
+      security-events: write
+      pull-requests: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
 
@@ -26,8 +29,21 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Restore
         run: dotnet restore ${{ env.SOLUTION }}
+
+      - name: Run lint with reports
+        uses: ./.github/actions/lint-with-reports
+        with:
+          solution: ${{ env.SOLUTION }}
+          results-subdir: cd
+          artifact-name: cd-lint-reports
+          check-name: CD Lint Results
 
       - name: Build
         run: dotnet build ${{ env.SOLUTION }} --configuration Release --no-restore
@@ -49,6 +65,26 @@ jobs:
           artifact-name: cd-integration-test-reports
           check-name: CD Integration Test Results
           collect-coverage: 'false'
+
+      - name: Run SAST with reports
+        uses: ./.github/actions/sast-with-reports
+        with:
+          results-subdir: cd-sast
+          artifact-name: cd-sast-reports
+          fail-on-findings: 'false'
+          sarif-category: cd-semgrep-sast
+          pr-comment-header: cd-sast-security-report
+
+      - name: Run DAST with reports
+        uses: ./.github/actions/dast-with-reports
+        with:
+          project: ${{ env.PROJECT }}
+          results-subdir: cd-dast
+          artifact-name: cd-dast-reports
+          target-url: http://127.0.0.1:5065
+          fail-on-high: 'false'
+          sarif-category: cd-zap-dast
+          pr-comment-header: cd-dast-security-report
 
   deploy:
     name: Deploy to IIS
