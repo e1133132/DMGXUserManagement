@@ -47,6 +47,27 @@ dotnet test tests/UserManagement.IntegrationTests
 dotnet test tests/UserManagement.StressTests
 ```
 
+## Containerized run
+
+Build and run the API with Docker:
+
+```bash
+docker compose up -d --build
+curl http://localhost:8080/health
+```
+
+Useful container management commands:
+
+```bash
+docker build -t dmgx-user-management:local .
+docker save dmgx-user-management:local -o artifacts/dmgx-user-management.tar
+trivy image --severity HIGH,CRITICAL dmgx-user-management:local
+docker inspect dmgx-user-management-api
+docker logs -f dmgx-user-management-api
+```
+
+See `docs/CONTAINER_MANAGEMENT.md` for the full build/save, Trivy scan, inspect, exec, and logs workflow.
+
 ## Project structure
 
 ```
@@ -59,10 +80,13 @@ UserManagementApi/
 │   ├── UserManagement.UnitTests/
 │   ├── UserManagement.IntegrationTests/
 │   └── UserManagement.StressTests/
+├── Dockerfile
+├── docker-compose.yml
 ├── deploy/
 │   └── deploy-to-iis.ps1
 └── .github/workflows/
     ├── ci.yml
+    ├── container-image.yml
     ├── stress-tests.yml
     └── cd-iis.yml
 ```
@@ -74,6 +98,7 @@ UserManagementApi/
 | Workflow | File | Trigger | Runner | Purpose |
 |----------|------|---------|--------|---------|
 | **CI** | `.github/workflows/ci.yml` | Push / PR to `main`, `master`, `develop` | `ubuntu-latest` | Build, unit tests, integration tests |
+| **Container Image** | `.github/workflows/container-image.yml` | Push / PR to `main`, `master`, `develop`, `cbc`, or manual | `ubuntu-latest` | Docker build, docker save artifact, Trivy image scan |
 | **Stress** | `.github/workflows/stress-tests.yml` | After CI succeeds on `main`/`master`, or manual | `ubuntu-latest` | Stress tests |
 | **CD** | `.github/workflows/cd-iis.yml` | Push to `main`/`master`, or manual | Self-hosted `Windows` + `IIS` | Publish and deploy to IIS |
 
@@ -273,5 +298,6 @@ Check IIS logs under `<IIS_PHYSICAL_PATH>\logs\` if the site fails to start.
 ## Workflow files reference
 
 - **CI:** `.github/workflows/ci.yml` — build + unit + integration tests
+- **Container Image:** `.github/workflows/container-image.yml` — Docker build + image archive + Trivy scan
 - **Stress:** `.github/workflows/stress-tests.yml` — stress tests after CI
 - **CD:** `.github/workflows/cd-iis.yml` — publish + IIS deploy via `deploy/deploy-to-iis.ps1`

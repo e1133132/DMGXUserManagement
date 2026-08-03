@@ -12,3 +12,5 @@ SecurityResults/
 .sonarqube/
 *.trx
 logs/
+artifacts/
+container-data/

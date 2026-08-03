@@ -1,0 +1,66 @@
+name: Container Image
+
+on:
+  push:
+    branches: [main, master, develop, cbc]
+  pull_request:
+    branches: [main, master, develop, cbc]
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: dmgx-user-management
+  IMAGE_TAG: ci
+
+jobs:
+  build-save-scan:
+    name: Build, Save, and Scan Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} .
+
+      - name: Save Docker image
+        run: |
+          mkdir -p ContainerArtifacts
+          docker save ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} -o ContainerArtifacts/${{ env.IMAGE_NAME }}-${{ env.IMAGE_TAG }}.tar
+          docker images ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+
+      - name: Upload saved image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-image-tar
+          if-no-files-found: error
+          retention-days: 7
+          path: ContainerArtifacts/${{ env.IMAGE_NAME }}-${{ env.IMAGE_TAG }}.tar
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: HIGH,CRITICAL
+          exit-code: '0'
+
+      - name: Upload Trivy SARIF to Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-container-image
+
+      - name: Upload Trivy report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-container-sarif
+          if-no-files-found: error
+          retention-days: 30
+          path: trivy-results.sarif
