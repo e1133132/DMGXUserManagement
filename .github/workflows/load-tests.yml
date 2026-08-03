@@ -18,10 +18,14 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     permissions:
       contents: read
+      actions: write
       checks: write
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # For workflow_run, check out the commit that triggered CI (not default branch tip).
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -40,3 +44,30 @@ jobs:
           check-name: Load Test Results
           collect-coverage: 'false'
           generate-load-report: 'true'
+
+      - name: Ensure load performance reports exist
+        if: always()
+        shell: bash
+        env:
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          REPORT_DIR="${WORKSPACE}/TestResults/load"
+          echo "Files in ${REPORT_DIR}:"
+          ls -la "${REPORT_DIR}" || true
+          if [ ! -f "${REPORT_DIR}/load-performance-report.html" ]; then
+            echo "::error::load-performance-report.html was not generated under TestResults/load"
+            exit 1
+          fi
+
+      - name: Upload load performance HTML/JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-performance-report
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            TestResults/load/load-performance-report.html
+            TestResults/load/load-performance-report.json
+            TestResults/load/test-results.html
+            TestResults/load/test-results.trx
