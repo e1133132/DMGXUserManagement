@@ -31,28 +31,39 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Start API for DAST
+    - name: Install report dependencies
       shell: bash
       run: |
-        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        python3 -m pip install --upgrade pip
+        python3 -m pip install defusedxml
+
+    - name: Start API for DAST
+      shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
+        TARGET_URL: ${{ inputs.target-url }}
+        PROJECT: ${{ inputs.project }}
+      run: |
+        REPORT_DIR="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}"
         mkdir -p "$REPORT_DIR"
-        DB_PATH="$REPORT_DIR/dast.db"
+        DB_PATH="${REPORT_DIR}/dast.db"
 
         export ASPNETCORE_ENVIRONMENT=Development
-        export ASPNETCORE_URLS="${{ inputs.target-url }}"
+        export ASPNETCORE_URLS="${TARGET_URL}"
         export Database__Provider=Sqlite
         export ConnectionStrings__DefaultConnection="Data Source=${DB_PATH}"
 
         nohup dotnet run \
-          --project "${{ inputs.project }}" \
+          --project "${PROJECT}" \
           --configuration Release \
           --no-build \
-          > "$REPORT_DIR/api.log" 2>&1 &
-        echo $! > "$REPORT_DIR/api.pid"
+          > "${REPORT_DIR}/api.log" 2>&1 &
+        echo $! > "${REPORT_DIR}/api.pid"
 
         echo "Waiting for API health endpoint..."
         for i in $(seq 1 60); do
-          if curl -sf "${{ inputs.target-url }}/health" >/dev/null; then
+          if curl -sf "${TARGET_URL}/health" >/dev/null; then
             echo "API is healthy."
             exit 0
           fi
@@ -60,20 +71,26 @@ runs:
         done
 
         echo "API failed to become healthy."
-        cat "$REPORT_DIR/api.log" || true
+        cat "${REPORT_DIR}/api.log" || true
         exit 1
 
     - name: Run OWASP ZAP baseline scan
       id: dast
       shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        ACTION_PATH: ${{ github.action_path }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
+        TARGET_URL: ${{ inputs.target-url }}
+        FAIL_ON_HIGH: ${{ inputs.fail-on-high }}
       run: |
-        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        REPORT_DIR="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}"
         mkdir -p "$REPORT_DIR"
-        TARGET="${{ inputs.target-url }}"
+        TARGET="${TARGET_URL}"
         EXIT_CODE=0
 
         docker run --rm --network host \
-          -v "$REPORT_DIR:/zap/wrk:rw" \
+          -v "${REPORT_DIR}:/zap/wrk:rw" \
           ghcr.io/zaproxy/zaproxy:stable \
           zap-baseline.py \
             -t "$TARGET" \
@@ -82,14 +99,14 @@ runs:
             -w dast-zap.md \
             -x dast-zap.xml \
             -I \
-          2>&1 | tee "$REPORT_DIR/zap.log" || EXIT_CODE=$?
+          2>&1 | tee "${REPORT_DIR}/zap.log" || EXIT_CODE=$?
 
-        SOURCE="$REPORT_DIR/dast-zap.json"
+        SOURCE="${REPORT_DIR}/dast-zap.json"
         if [ ! -f "$SOURCE" ]; then
-          SOURCE="$REPORT_DIR/dast-zap.xml"
+          SOURCE="${REPORT_DIR}/dast-zap.xml"
         fi
 
-        python3 "${{ github.action_path }}/generate-dast-report.py" \
+        python3 "${ACTION_PATH}/generate-dast-report.py" \
           "$REPORT_DIR" \
           "$TARGET" \
           "$EXIT_CODE" \
@@ -97,7 +114,7 @@ runs:
 
         echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
 
-        if [ "${{ inputs.fail-on-high }}" = "true" ] && [ "$EXIT_CODE" -eq 1 ]; then
+        if [ "$FAIL_ON_HIGH" = "true" ] && [ "$EXIT_CODE" -eq 1 ]; then
           echo "passed=false" >> "$GITHUB_OUTPUT"
           exit 1
         fi
@@ -106,17 +123,23 @@ runs:
     - name: Stop API
       if: always()
       shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
       run: |
-        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
-        if [ -f "$REPORT_DIR/api.pid" ]; then
-          kill "$(cat "$REPORT_DIR/api.pid")" 2>/dev/null || true
+        REPORT_DIR="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}"
+        if [ -f "${REPORT_DIR}/api.pid" ]; then
+          kill "$(cat "${REPORT_DIR}/api.pid")" 2>/dev/null || true
         fi
 
     - name: Emit DAST annotations
       if: always()
       shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
       run: |
-        ANNOTATIONS="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}/dast-annotations.txt"
+        ANNOTATIONS="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}/dast-annotations.txt"
         if [ -f "$ANNOTATIONS" ] && [ -s "$ANNOTATIONS" ]; then
           cat "$ANNOTATIONS"
         else
@@ -126,13 +149,17 @@ runs:
     - name: Publish DAST summary
       if: always()
       shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: |
-        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        REPORT_DIR="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}"
         {
           echo "# DAST Results"
           echo ""
-          if [ -f "$REPORT_DIR/dast-summary.md" ]; then
-            cat "$REPORT_DIR/dast-summary.md"
+          if [ -f "${REPORT_DIR}/dast-summary.md" ]; then
+            cat "${REPORT_DIR}/dast-summary.md"
           else
             echo "DAST step failed before report generation."
           fi
@@ -140,7 +167,7 @@ runs:
           echo "### Where to view"
           echo "- This **Job Summary** (table above)"
           echo "- **Security → Code scanning** (SARIF alerts, if enabled for the repo)"
-          echo "- **Artifacts** → \`${{ inputs.artifact-name }}\` → \`dast-report.html\` / \`dast-zap.html\`"
+          echo "- **Artifacts** → \`${ARTIFACT_NAME}\` → \`dast-report.html\` / \`dast-zap.html\`"
         } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload DAST SARIF to Code Scanning

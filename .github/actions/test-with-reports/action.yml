@@ -22,6 +22,10 @@ inputs:
     description: Set true for stress tests to emit performance JSON/HTML reports
     required: false
     default: 'false'
+  generate-load-report:
+    description: Set true for load tests to emit performance JSON/HTML reports
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -31,8 +35,9 @@ runs:
       shell: bash
       env:
         TEST_RESULTS_DIR: ${{ github.workspace }}/TestResults/${{ inputs.results-subdir }}
+        TEST_PROJECT: ${{ inputs.test-project }}
       run: |
-        dotnet test "${{ inputs.test-project }}" \
+        dotnet test "$TEST_PROJECT" \
           --configuration Release \
           --verbosity normal \
           --results-directory "$TEST_RESULTS_DIR" \
@@ -44,8 +49,9 @@ runs:
       shell: bash
       env:
         TEST_RESULTS_DIR: ${{ github.workspace }}/TestResults/${{ inputs.results-subdir }}
+        TEST_PROJECT: ${{ inputs.test-project }}
       run: |
-        dotnet test "${{ inputs.test-project }}" \
+        dotnet test "$TEST_PROJECT" \
           --configuration Release \
           --verbosity normal \
           --results-directory "$TEST_RESULTS_DIR" \
@@ -56,11 +62,13 @@ runs:
     - name: Generate coverage HTML report
       if: inputs.collect-coverage == 'true'
       shell: bash
+      env:
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
       run: |
         dotnet tool install -g dotnet-reportgenerator-globaltool
         reportgenerator \
-          "-reports:TestResults/${{ inputs.results-subdir }}/**/coverage.cobertura.xml" \
-          "-targetdir:TestResults/${{ inputs.results-subdir }}/coverage-report" \
+          "-reports:TestResults/${RESULTS_SUBDIR}/**/coverage.cobertura.xml" \
+          "-targetdir:TestResults/${RESULTS_SUBDIR}/coverage-report" \
           "-reporttypes:Html;HtmlSummary"
 
     - name: Publish test results to GitHub
@@ -81,17 +89,39 @@ runs:
     - name: Add stress report to job summary
       if: always() && inputs.generate-stress-report == 'true'
       shell: bash
+      env:
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: |
-        REPORT="TestResults/${{ inputs.results-subdir }}/stress-performance-report.html"
+        REPORT="TestResults/${RESULTS_SUBDIR}/stress-performance-report.html"
         if [ -f "$REPORT" ]; then
           echo "## Stress performance report" >> "$GITHUB_STEP_SUMMARY"
-          echo "Download artifact **${{ inputs.artifact-name }}** and open \`stress-performance-report.html\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Download artifact **${ARTIFACT_NAME}** and open \`stress-performance-report.html\`." >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
-          cat "TestResults/${{ inputs.results-subdir }}/stress-performance-report.json" >> "$GITHUB_STEP_SUMMARY"
+          cat "TestResults/${RESULTS_SUBDIR}/stress-performance-report.json" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
         else
           echo "::warning::Stress performance report was not generated." >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Add load report to job summary
+      if: always() && inputs.generate-load-report == 'true'
+      shell: bash
+      env:
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+      run: |
+        REPORT="TestResults/${RESULTS_SUBDIR}/load-performance-report.html"
+        if [ -f "$REPORT" ]; then
+          echo "## Load performance report" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download artifact **${ARTIFACT_NAME}** and open \`load-performance-report.html\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat "TestResults/${RESULTS_SUBDIR}/load-performance-report.json" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "::warning::Load performance report was not generated." >> "$GITHUB_STEP_SUMMARY"
         fi
 
     - name: Upload coverage HTML report

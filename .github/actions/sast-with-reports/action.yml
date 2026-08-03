@@ -33,8 +33,13 @@ runs:
     - name: Run Semgrep SAST
       id: sast
       shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        ACTION_PATH: ${{ github.action_path }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
+        FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
       run: |
-        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        REPORT_DIR="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}"
         mkdir -p "$REPORT_DIR"
 
         EXIT_CODE=0
@@ -63,17 +68,18 @@ runs:
           --output "$REPORT_DIR/sast-report.sarif" \
           >/dev/null 2>&1 || true
 
-        python3 "${{ github.action_path }}/generate-sast-report.py" \
+        python3 "${ACTION_PATH}/generate-sast-report.py" \
           "$REPORT_DIR" \
           "$REPORT_DIR/semgrep-raw.json" \
           "$EXIT_CODE"
 
-        FINDING_COUNT=$(python3 -c "import json; print(json.load(open('$REPORT_DIR/sast-report.json'))['findingCount'])")
+        export REPORT_DIR
+        FINDING_COUNT=$(python3 -c "import json, os; print(json.load(open(os.path.join(os.environ['REPORT_DIR'], 'sast-report.json')))['findingCount'])")
         echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
         echo "finding_count=$FINDING_COUNT" >> "$GITHUB_OUTPUT"
         echo "report_dir=$REPORT_DIR" >> "$GITHUB_OUTPUT"
 
-        if [ "${{ inputs.fail-on-findings }}" = "true" ] && [ "$FINDING_COUNT" -gt 0 ]; then
+        if [ "$FAIL_ON_FINDINGS" = "true" ] && [ "$FINDING_COUNT" -gt 0 ]; then
           echo "passed=false" >> "$GITHUB_OUTPUT"
           exit 1
         fi
@@ -82,8 +88,11 @@ runs:
     - name: Emit SAST annotations
       if: always()
       shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
       run: |
-        ANNOTATIONS="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}/sast-annotations.txt"
+        ANNOTATIONS="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}/sast-annotations.txt"
         if [ -f "$ANNOTATIONS" ] && [ -s "$ANNOTATIONS" ]; then
           cat "$ANNOTATIONS"
         else
@@ -93,8 +102,12 @@ runs:
     - name: Publish SAST summary
       if: always()
       shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+        RESULTS_SUBDIR: ${{ inputs.results-subdir }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: |
-        REPORT_DIR="${{ github.workspace }}/SecurityResults/${{ inputs.results-subdir }}"
+        REPORT_DIR="${WORKSPACE}/SecurityResults/${RESULTS_SUBDIR}"
         {
           echo "# SAST Results"
           echo ""
@@ -107,7 +120,7 @@ runs:
           echo "### Where to view"
           echo "- This **Job Summary** (table above)"
           echo "- **Security → Code scanning** (SARIF alerts, if enabled for the repo)"
-          echo "- **Artifacts** → \`${{ inputs.artifact-name }}\` → \`sast-report.html\`"
+          echo "- **Artifacts** → \`${ARTIFACT_NAME}\` → \`sast-report.html\`"
           if [ -f "$REPORT_DIR/sast-report.html" ]; then
             echo ""
             echo "<details><summary>HTML report preview (first findings table is in the artifact)</summary>"
