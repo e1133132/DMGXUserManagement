@@ -1,0 +1,17 @@
+.git/
+.github/
+.vs/
+bin/
+obj/
+publish/
+TestResults/
+LintResults/
+SecurityResults/
+.sonarqube/
+logs/
+container-data/
+*.db
+*.db-shm
+*.db-wal
+*.trx
+*.user

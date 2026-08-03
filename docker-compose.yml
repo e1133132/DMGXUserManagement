@@ -1,0 +1,20 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dmgx-user-management:local
+    container_name: dmgx-user-management-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      Database__Provider: Sqlite
+      ConnectionStrings__DefaultConnection: Data Source=/app/data/usermanagement.db
+    ports:
+      - "8080:8080"
+    volumes:
+      - usermanagement-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  usermanagement-data:
