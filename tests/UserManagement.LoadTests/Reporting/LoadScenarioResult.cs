@@ -14,4 +14,5 @@ public sealed record LoadScenarioResult(
     double P95LatencyMs,
     double P99LatencyMs,
     double MaxLatencyMs,
+    int ErrorCount = 0,
     string? Message = null);

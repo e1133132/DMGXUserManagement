@@ -9,7 +9,7 @@ namespace UserManagement.LoadTests;
 
 public class LoadWebAppFactory : WebApplicationFactory<Program>
 {
-    private SqliteConnection? _connection;
+    private SqliteConnection? _keepAliveConnection;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -23,13 +23,15 @@ public class LoadWebAppFactory : WebApplicationFactory<Program>
                 services.Remove(descriptor);
             }
 
-            // Unique shared-cache DB per factory instance avoids cross-run collisions.
+            // Keep one connection open so the shared in-memory DB stays alive,
+            // but let each request open its own connection (thread-safe under load).
             var dbName = $"UserManagementLoadTests-{Guid.NewGuid():N}";
-            _connection = new SqliteConnection($"Data Source=file:{dbName}?mode=memory&cache=shared");
-            _connection.Open();
+            var connectionString = $"Data Source=file:{dbName}?mode=memory&cache=shared";
+            _keepAliveConnection = new SqliteConnection(connectionString);
+            _keepAliveConnection.Open();
 
             services.AddDbContext<AppDbContext>(options =>
-                options.UseSqlite(_connection));
+                options.UseSqlite(connectionString));
         });
     }
 
@@ -47,14 +49,14 @@ public class LoadWebAppFactory : WebApplicationFactory<Program>
         {
             try
             {
-                _connection?.Dispose();
+                _keepAliveConnection?.Dispose();
             }
             catch
             {
                 // Ignore dispose races during test teardown.
             }
 
-            _connection = null;
+            _keepAliveConnection = null;
         }
 
         base.Dispose(disposing);
