@@ -9,7 +9,7 @@ namespace UserManagement.StressTests;
 
 public class StressWebAppFactory : WebApplicationFactory<Program>
 {
-    private SqliteConnection? _connection;
+    private SqliteConnection? _keepAliveConnection;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -23,11 +23,15 @@ public class StressWebAppFactory : WebApplicationFactory<Program>
                 services.Remove(descriptor);
             }
 
-            _connection = new SqliteConnection("DataSource=:memory:");
-            _connection.Open();
+            // Keep one connection open so the shared in-memory DB stays alive,
+            // but let each request open its own connection (thread-safe under load).
+            var dbName = $"UserManagementStressTests-{Guid.NewGuid():N}";
+            var connectionString = $"Data Source=file:{dbName}?mode=memory&cache=shared";
+            _keepAliveConnection = new SqliteConnection(connectionString);
+            _keepAliveConnection.Open();
 
             services.AddDbContext<AppDbContext>(options =>
-                options.UseSqlite(_connection));
+                options.UseSqlite(connectionString));
         });
     }
 
@@ -43,7 +47,16 @@ public class StressWebAppFactory : WebApplicationFactory<Program>
     {
         if (disposing)
         {
-            _connection?.Dispose();
+            try
+            {
+                _keepAliveConnection?.Dispose();
+            }
+            catch
+            {
+                // Ignore dispose races during test teardown.
+            }
+
+            _keepAliveConnection = null;
         }
 
         base.Dispose(disposing);
